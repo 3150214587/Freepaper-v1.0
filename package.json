@@ -1,10 +1,14 @@
 {
   "name": "freepaper-extension",
-  "version": "1.4.0",
+  "version": "2.0.6",
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node tools/check-extension.mjs"
+    "check": "node tools/check-extension.mjs",
+    "test": "node tools/regression-tests.mjs && node tools/library-search-tests.mjs",
+    "verify": "npm run check && npm run test",
+    "package:release": "node tools/package-extension.mjs",
+    "release": "node tools/release.mjs"
   },
   "license": "MPL-2.0"
 }

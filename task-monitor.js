@@ -6,8 +6,26 @@ const t = (key, vars = {}) => FreepaperI18n.t(key, vars);
 let lastStamp = '';
 
 const MANUAL_STATUSES = new Set([
-  'WAITING_CHALLENGE_1', 'WAITING_CHALLENGE_2', 'WAITING_MANUAL_PDF', 'ACCESS_DENIED',
+  'WAITING_CHALLENGE_1', 'WAITING_CHALLENGE_2', 'WAITING_MANUAL_PDF', 'WAITING_BROWSER_DOWNLOAD', 'ACCESS_DENIED',
 ]);
+
+function taskInstruction(sd) {
+  if (!sd) return '';
+  const round = Math.max(1, Number(sd.verificationRound || 1));
+  if (sd.status === 'WAITING_MANUAL_PDF') return t('monitorClickPdfInstruction');
+  if (sd.status === 'WAITING_CHALLENGE_1' || sd.status === 'WAITING_CHALLENGE_2') {
+    return t('monitorVerificationInstruction', { round });
+  }
+  if (sd.status === 'ACCESS_DENIED') {
+    if (sd.stage === 'PURCHASE') return t('monitorPermissionInstruction');
+    if (sd.stage === 'INSTITUTION_AUTH') return '请完成学校、图书馆或机构账号认证；Freepaper 不会读取账号、密码或 Cookie。';
+    if (sd.stage === 'ACCOUNT_AUTH') return '请登录当前出版商账号；登录完成后重新检测。';
+    return t('monitorLoginInstruction');
+  }
+  if (sd.status === 'WAITING_BROWSER_DOWNLOAD') return t('monitorWaitingDownloadInstruction');
+  if (sd.status === 'CHECKING_AFTER_CHALLENGE' || sd.status === 'OPENING_PDF' || sd.status === 'DOWNLOADING_PDF') return t('monitorWaitingInstruction');
+  return '';
+}
 
 function render(snapshot, force = false) {
   const batch = snapshot?.batch || null;
@@ -16,8 +34,21 @@ function render(snapshot, force = false) {
   if (!force && stamp === lastStamp) return;
   lastStamp = stamp;
 
-  $('sdMessage').textContent = sd ? FreepaperI18n.status(sd.status) : t('noManualPaper');
+  const useDetailedMessage = Boolean(sd && sd.lastError &&
+    (MANUAL_STATUSES.has(sd.status) || ['FAILED', 'STOPPED'].includes(sd.status)));
+  $('sdMessage').textContent = sd
+    ? (useDetailedMessage ? sd.lastError : FreepaperI18n.status(sd.status))
+    : t('noManualPaper');
   $('sdDoi').textContent = sd?.doi || '';
+  const libraryButton = $('btnLibrarySearch');
+  const libraryDoi = FreepaperLibrary.normalizeDoi(sd?.doi);
+  const libraryAvailable = Boolean(libraryDoi && ['ACCESS_DENIED', 'FAILED'].includes(sd?.status));
+  libraryButton.style.display = libraryAvailable ? 'block' : 'none';
+  libraryButton.disabled = !libraryAvailable;
+  libraryButton.onclick = libraryAvailable ? () => void FreepaperLibrary.openPage(libraryDoi) : null;
+  const instruction = taskInstruction(sd);
+  $('stageInstruction').textContent = instruction;
+  $('stageInstruction').style.display = instruction ? 'block' : 'none';
   const batchPaused = Boolean(batch?.running && batch?.paused);
   $('phaseBadge').textContent = sd?.status === 'WAITING_CHALLENGE_2'
     ? t('phaseChallenge2')
@@ -29,6 +60,11 @@ function render(snapshot, force = false) {
   const manual = Boolean(sd && MANUAL_STATUSES.has(sd.status));
   $('btnContinue').disabled = !manual;
   $('btnContinue').style.display = manual ? 'block' : 'none';
+  if (manual) {
+    $('btnContinue').textContent = sd?.status === 'WAITING_BROWSER_DOWNLOAD'
+      ? '重新核对下载状态'
+      : t('continueChecking');
+  }
   $('btnSkip').disabled = terminal;
   const hasTaskTab = [sd?.activeTabId, sd?.pdfTabId, sd?.articleTabId, batch?.activeTabId].some(Number.isInteger);
   $('btnFocus').disabled = !hasTaskTab;
@@ -40,14 +76,14 @@ function render(snapshot, force = false) {
     const total = batch.total || batch.papers.length;
     const done = batch.done || 0;
     const failed = batch.failed || 0;
-    const processed = batch.papers.filter((paper) => ['done', 'failed', 'needs_login'].includes(paper.status)).length;
+    const processed = batch.papers.filter((paper) => ['done', 'failed', 'needs_login', 'needs_review'].includes(paper.status)).length;
     $('batchTitle').textContent = batch.running
       ? (batch.paused
         ? (Number.isInteger(batch.activeIndex) && batch.activeIndex >= 0 ? t('currentFinishesThenPause') : t('batchPaused'))
         : t('batchRunning'))
       : t('batchEnded');
     $('progressFill').style.width = total ? `${Math.round(processed / total * 100)}%` : '0%';
-    $('batchStats').textContent = t('stats', { processed, total, done, failed });
+    $('batchStats').textContent = t('stats', { processed, total, done, failed, waiting: batch.waiting || 0, review: batch.review || 0 });
     const index = Number.isInteger(batch.activeIndex) && batch.activeIndex >= 0
       ? batch.activeIndex
       : Math.min(batch.nextIndex || 0, Math.max(total - 1, 0));
@@ -57,7 +93,7 @@ function render(snapshot, force = false) {
       $('currentPaper').textContent = t('currentItem', {
         index: index + 1,
         total,
-        paper: paper.doi || paper.url || t('unknownPaper'),
+        paper: paper.title || paper.doi || paper.url || t('unknownPaper'),
         status: FreepaperI18n.paperStatus(paper.status || 'pending'),
       });
     } else {
@@ -104,6 +140,9 @@ async function init() {
   $('btnSkip').addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'SD_SKIP' }).catch(() => null);
     await sync(true);
+  });
+  $('btnHelp').addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'OPEN_HELP' }).catch(() => null);
   });
   $('btnStop').addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'BATCH_STOP' }).catch(() => null);
